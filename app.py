@@ -171,7 +171,6 @@ def render_with_ffmpeg(input_video_bytes: bytes, suffix: str, segments: list[dic
 
             vf_chain = ",".join(vf_filters)
 
-            # Audio tempo zinciri (atempo 0.5-2.0 aralığında çalışır)
             af_chain = f"atempo={speed:.2f}" if abs(speed - 1.0) > 0.01 else "anull"
 
             cmd = [
@@ -202,7 +201,6 @@ def render_with_ffmpeg(input_video_bytes: bytes, suffix: str, segments: list[dic
 
             proc = subprocess.run(cmd, capture_output=True, text=True)
             if proc.returncode != 0:
-                # Bazı videolarda ses kanalı olmayabilir; sessiz fallback dene
                 cmd_no_audio = [
                     "ffmpeg",
                     "-y",
@@ -254,7 +252,6 @@ def render_with_ffmpeg(input_video_bytes: bytes, suffix: str, segments: list[dic
         ]
         c_proc = subprocess.run(concat_cmd, capture_output=True, text=True)
         if c_proc.returncode != 0:
-            # Re-encode fallback
             concat_reenc = [
                 "ffmpeg",
                 "-y",
@@ -299,11 +296,19 @@ with st.sidebar:
         placeholder="AIza...",
         help="Google AI Studio'dan aldığınız API anahtarını girin.",
     )
-    model_name = st.selectbox(
-        "Gemini Modeli",
-        options=["gemini-2.5-flash", "gemini-2.5-pro"],
+    selected_preset = st.selectbox(
+        "Hazır Gemini Modeli",
+        options=["gemini-3.5-flash-lite", "gemini-2.5-pro", "Özel model adı gir..."],
         index=0,
     )
+    if selected_preset == "Özel model adı gir...":
+        model_name = st.text_input(
+            "Özel Model Adı",
+            value="gemini-3.5-flash-lite",
+            placeholder="örn. gemini-3.5-flash-lite",
+        ).strip() or "gemini-3.5-flash-lite"
+    else:
+        model_name = selected_preset
 
     st.divider()
     st.subheader("📌 Kayıtlı Stil Durumu")
