@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -38,6 +39,49 @@ def get_client(api_key: str) -> genai.Client:
     return genai.Client(api_key=api_key.strip())
 
 
+def parse_json_safely(raw_text: str) -> dict:
+    cleaned = (raw_text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+        if match:
+            return json.loads(match.group(0))
+        raise
+
+
+def generate_with_retry(
+    client: genai.Client,
+    model_name: str,
+    contents: list,
+    max_retries: int = 4,
+):
+    last_err = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            return client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.2,
+                ),
+            )
+        except Exception as e:
+            last_err = e
+            err_str = str(e)
+            is_transient = ("503" in err_str) or ("UNAVAILABLE" in err_str) or ("429" in err_str) or ("RESOURCE_EXHAUSTED" in err_str)
+            if not is_transient or attempt == max_retries:
+                raise
+            wait_sec = attempt * 4
+            st.toast(f"Sunucu yoğun ({attempt}/{max_retries}), {wait_sec} sn sonra tekrar deneniyor...", icon="⏳")
+            time.sleep(wait_sec)
+    raise last_err
+
+
 def upload_and_wait_video(client: genai.Client, video_bytes: bytes, mime_type: str, suffix: str):
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(video_bytes)
@@ -61,7 +105,7 @@ sahne uzunluklarını, konuşma/boşluk yaklaşımını, enerji seviyesini ve ku
 
 Ek kullanıcı notu: {extra_notes or "Belirtilmedi"}
 
-Yanıtını YALNIZCA geçerli bir JSON nesnesi olarak ver (markdown ```json bloğu kullanma, düz JSON döndür).
+Yanıtını YALNIZCA geçerli bir JSON nesnesi olarak ver.
 Şu alanları içersin:
 {{
   "style_name": "Kısa stil adı",
@@ -73,16 +117,8 @@ Yanıtını YALNIZCA geçerli bir JSON nesnesi olarak ver (markdown ```json blo�
   "default_command_bias": "Varsayılan kurgu yönelimi"
 }}
 """
-    contents = [*uploaded_files, prompt]
-    response = client.models.generate_content(
-        model=model_name,
-        contents=contents,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.2,
-        ),
-    )
-    return json.loads(response.text)
+    response = generate_with_retry(client, model_name, [*uploaded_files, prompt])
+    return parse_json_safely(response.text)
 
 
 def plan_edit_segments(
@@ -125,15 +161,8 @@ Yanıtını YALNIZCA geçerli bir JSON nesnesi olarak ver:
   ]
 }}
 """
-    response = client.models.generate_content(
-        model=model_name,
-        contents=[uploaded_video, prompt],
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.2,
-        ),
-    )
-    return json.loads(response.text)
+    response = generate_with_retry(client, model_name, [uploaded_video, prompt])
+    return parse_json_safely(response.text)
 
 
 def render_with_ffmpeg(input_video_bytes: bytes, suffix: str, segments: list[dict]) -> tuple[bytes | None, str | None]:
@@ -170,7 +199,6 @@ def render_with_ffmpeg(input_video_bytes: bytes, suffix: str, segments: list[dic
                 vf_filters.append(f"setpts={1.0 / speed}*PTS")
 
             vf_chain = ",".join(vf_filters)
-
             af_chain = f"atempo={speed:.2f}" if abs(speed - 1.0) > 0.01 else "anull"
 
             cmd = [
@@ -298,7 +326,7 @@ with st.sidebar:
     )
     selected_preset = st.selectbox(
         "Hazır Gemini Modeli",
-        options=["gemini-3.5-flash-lite", "gemini-2.5-pro", "Özel model adı gir..."],
+        options=["gemini-3.5-flash-lite", "gemini-3.8-flash", "Özel model adı gir..."],
         index=0,
     )
     if selected_preset == "Özel model adı gir...":
