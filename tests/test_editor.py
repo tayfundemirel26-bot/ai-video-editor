@@ -129,11 +129,25 @@ class RenderTests(unittest.TestCase):
         source = self.make_video(True)
         output = self.root / "result.mp4"
         edit = plan(segment(0, 1.5), segment(2, 4, 2, 1.25), segment(4, 5, 0.75, 1.1))
-        info = render_video(source, output, edit)
+        info = render_video(source, output, edit, timeout=20)
         self.assertTrue(info.has_audio)
         self.assertEqual(self.frame_sizes(output), {(320, 240)})
         self.assertAlmostEqual(info.duration, 1.5 + 1 + 1 / 0.75, delta=0.3)
         subprocess.run(["ffmpeg", "-v", "error", "-i", str(output), "-f", "null", "-"], check=True, timeout=30)
+
+    def test_audio_shorter_than_video_terminates(self):
+        source = self.root / "short_audio.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25",
+                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=1.25",
+                        "-t", "4", "-c:v", "libx264", "-threads", "2", "-c:a", "aac", str(source)],
+                       check=True, timeout=30)
+        output = self.root / "padded.mp4"
+        info = render_video(source, output, plan(segment(0, 4, 2, 1.2)), timeout=20)
+        self.assertTrue(info.has_audio)
+        audio = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a:0",
+                                                     "-show_entries", "stream=duration", "-of", "json", str(output)], text=True))
+        self.assertAlmostEqual(float(audio["streams"][0]["duration"]), 2, delta=0.15)
+        self.assertAlmostEqual(info.duration, 2, delta=0.15)
 
     def test_silent_portrait_video(self):
         source = self.make_video(False, "240x320")

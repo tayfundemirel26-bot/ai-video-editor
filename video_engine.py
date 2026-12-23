@@ -156,13 +156,19 @@ def render_video(source: Path, output: Path, plan: dict, progress=None, timeout:
             ]
             cmd = [
                 "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", f"{seg['start']:.6f}", "-t", f"{duration:.6f}", "-i", str(source),
+                "-filter_threads", "1", "-ss", f"{seg['start']:.6f}", "-t", f"{duration:.6f}", "-i", str(source),
                 "-map", "0:V:0", "-map_metadata", "-1", "-vf", ",".join(filters),
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
                 "-threads", "2",
             ]
             if info.has_audio:
-                cmd += ["-map", "0:a:0", "-af", f"asetpts=PTS-STARTPTS,atempo={speed},aresample=48000,apad",
+                # Unbounded apad can keep supplying silence indefinitely on some FFmpeg
+                # builds, especially after atempo=2. Bound the audio filter itself as
+                # well as the output duration; the muxer must receive end-of-stream.
+                audio_duration = f"{target_duration:.6f}"
+                cmd += ["-map", "0:a:0", "-af",
+                        f"asetpts=PTS-STARTPTS,atempo={speed},aresample=48000,"
+                        f"apad=whole_dur={audio_duration},atrim=duration={audio_duration}",
                         "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]
             else:
                 cmd += ["-an"]
