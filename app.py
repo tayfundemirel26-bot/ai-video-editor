@@ -9,8 +9,8 @@ import streamlit as st
 from google import genai
 from google.genai import types
 
-from gemini_support import GeminiError, friendly_error, parse_json_object, retry_call, uploaded_videos, validate_profile
-from video_engine import VideoError, check_tools, probe_video, render_video, validate_plan
+from gemini_support import GeminiError, friendly_error, parse_json_object, retry_call, uploaded_videos, validate_profile, validated_edit_plan
+from video_engine import VideoError, check_tools, probe_video, render_video
 
 st.set_page_config(page_title="AI Video Kurgu Asistanı", page_icon="🎬", layout="wide")
 
@@ -140,7 +140,8 @@ KULLANICI KOMUTU:
 {user_command}
 
 Kurallar:
-- Kaynak video süresi {video_duration:.3f} saniye. Her bitiş bu sınır içinde olmalı.
+- Kaynak video süresi kesin olarak {video_duration:.6f} saniye (dakika değil). Her başlangıç ve bitiş bu sınır içinde olmalı.
+- Zamanları yalnızca kaynağın başından itibaren toplam saniye olarak hesapla. Örneğin 15:53, 953 saniyedir; 1553 saniye değildir.
 - En kısa bölüm 0,1 saniye; en fazla 300 bölüm.
 - Zamanları saniye cinsinden (ondalıklı olabilir, örn. 1.5, 12.8) ver.
 - "start" her zaman "end" değerinden küçük olmalı ve 0 veya pozitif olmalı.
@@ -162,8 +163,10 @@ Yanıtını YALNIZCA geçerli bir JSON nesnesi olarak ver:
   ]
 }}
 """
-    response = generate_with_retry(client, model_name, [uploaded_video, prompt])
-    return validate_plan(parse_json_object(response.text), video_duration)
+    return validated_edit_plan(
+        lambda request: generate_with_retry(client, model_name, [uploaded_video, request]).text,
+        prompt, video_duration, on_notice=st.warning,
+    )
 
 
 
@@ -301,7 +304,7 @@ with tab2:
     command = st.text_area("Kurgu komutunuz", key="command_text", height=100,
                            placeholder="Örn. Boş kısımları kes, dikkat çekici anları tut.")
     use_style = st.checkbox("Öğrenilen stil profilini uygula", value=bool(profile), disabled=not bool(profile))
-    st.caption("Plan oluşturmak için ham video Gemini API'ye gönderilir; render FFmpeg ile yapılır.")
+    st.caption("Plan oluşturmak için ham video Gemini API'ye gönderilir; render FFmpeg ile yapılır. Geçersiz bir plan için en fazla bir ek plan isteği yapılabilir.")
 
     def render_saved():
         progress = st.progress(0.0, text="Video işleniyor...")
