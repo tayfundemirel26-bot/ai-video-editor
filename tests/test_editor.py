@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from gemini_support import GeminiError, friendly_error, parse_json_object, retry_call, uploaded_videos, validate_profile, wait_file
+from gemini_support import GeminiError, friendly_error, parse_json_object, retry_call, uploaded_videos, validate_profile, wait_file, validated_edit_plan
 from video_engine import VideoError, check_tools, probe_video, render_video, validate_plan
 
 
@@ -48,6 +48,44 @@ class ValidationTests(unittest.TestCase):
     def test_missing_tools(self):
         with patch("video_engine.shutil.which", return_value=None), self.assertRaises(VideoError):
             check_tools()
+
+
+class PlanRepairTests(unittest.TestCase):
+    def test_small_boundary_rounding_uses_no_extra_api(self):
+        notice = Mock()
+        generate = Mock(return_value=json.dumps(plan(segment(950, 954))))
+        result = validated_edit_plan(generate, "Original command", 953.24, notice)
+        self.assertEqual(result["segments"][0]["end"], 953.24)
+        generate.assert_called_once_with("Original command")
+        notice.assert_called_once()
+
+    def test_large_invalid_range_gets_corrected_once(self):
+        generate = Mock(side_effect=[json.dumps(plan(segment(0, 5), segment(950, 1553))),
+                                     json.dumps(plan(segment(0, 5), segment(950, 953)))])
+        result = validated_edit_plan(generate, "Preserve the style", 953.24)
+        self.assertEqual(result["segments"][1]["end"], 953)
+        self.assertEqual(generate.call_count, 2)
+        prompt = generate.call_args.args[0]
+        self.assertIn("953.240000", prompt)
+        self.assertIn("Preserve the style", prompt)
+        self.assertIn("1553", prompt)
+
+    def test_invalid_json_is_replanned_once(self):
+        generate = Mock(side_effect=["not json", json.dumps(plan(segment(0, 5)))])
+        self.assertEqual(validated_edit_plan(generate, "p", 10)["segments"][0]["end"], 5)
+        self.assertEqual(generate.call_count, 2)
+
+    def test_second_invalid_response_fails_without_render(self):
+        generate = Mock(return_value=json.dumps(plan(segment(12, 20))))
+        with self.assertRaisesRegex(GeminiError, "ikinci denemede"):
+            validated_edit_plan(generate, "p", 10)
+        self.assertEqual(generate.call_count, 2)
+
+    def test_api_error_not_replanned(self):
+        generate = Mock(side_effect=APIError(429))
+        with self.assertRaises(APIError):
+            validated_edit_plan(generate, "p", 10)
+        self.assertEqual(generate.call_count, 1)
 
 
 class APIError(Exception):
