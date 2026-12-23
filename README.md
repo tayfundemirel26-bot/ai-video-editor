@@ -40,3 +40,11 @@ python -m unittest discover -s tests -v
 ```
 
 Testler gerçek sentetik FFmpeg videoları ve sahte Gemini yanıtları kullanır. Streamlit bağımlılıkları kurulu olduğunda arayüz başlangıç testi de çalışır. API anahtarı gerekmez.
+
+## Faz 2.1 — Dikey röportaj (9:16)
+
+- Referansı yeniden analiz ederek görsel düzeni stil profiline kaydedin; eski JSON profilleri kullanılabilir. Otomatik Kurgu sekmesinde gerekirse **9:16 – İki konuşmacı üst üste** seçin.
+- Gönderilen TYT örneğindeki yan yana, mavi çerçeveli iki kamera görünümü algılandığında iki panelin içi kırpılır ve 720×1280 tuvale üst üste yerleştirilir. Sağdaki konuşmacının üstte olması değiştirilebilir. Bu algılayıcı bütün televizyon düzenleri için genel bir yüz algılayıcısı değildir.
+- Tek kamera/genel plan veya tanınmayan görsel düzenler yanlış kırpılmamak için tam görüntü olarak siyah boşlukla dikey tuvale yerleştirilir. Bu sahnelerde TV yazıları korunabilir. Portre kaynaklarda yeniden kırpma yapılmaz.
+- Orta altyazı seçeneği, Gemini'den bir ek konuşma dökümü isteği yapar; geçerli kaynak zamanları çıktı zamanına dönüştürülür. Altyazılar kısa ifade düzeyindedir, zamanlar model tahminidir; mutlaka kontrol edin. API/kota hatası halinde altyazısız kurgu oluşturulabilir. Sözcük düzeyinde hareketli vurgu ve referans kapanış kartını kopyalama henüz uygulanmaz.
+- Dikey biçimde konuşma hızında otomatik değişiklik ve ek zoom uygulanmaz. Sunucu yükü nedeniyle uzun videolarda ikinci render süresi artabilir.

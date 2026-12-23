@@ -1,4 +1,4 @@
-"""AI Video Kurgu Asistanı — Faz 1: güvenilir analiz ve render."""
+"""AI Video Kurgu Asistanı — Faz 2: referans düzeni ve güvenilir render."""
 import hashlib
 import json
 import os
@@ -9,7 +9,8 @@ import streamlit as st
 from google import genai
 from google.genai import types
 
-from gemini_support import GeminiError, friendly_error, parse_json_object, retry_call, uploaded_videos, validate_profile
+from gemini_support import GeminiError, friendly_error, parse_json_object, retry_call, uploaded_videos
+from interview_layout_v2 import validate_style_profile as validate_profile, caption_prompt, map_captions, portrait_interview, scan_split_ranges
 from edit_plan_support import validated_edit_plan
 from video_engine import VideoError, check_tools, probe_video, render_video
 
@@ -102,6 +103,7 @@ def extract_style_profile(client: genai.Client, model_name: str, uploaded_files:
 Sen uzman bir video kurgu yönetmenisin. Sana verilen örnek/referans videoları izle, ses ritmini, kesim sıklığını,
 sahne uzunluklarını, konuşma/boşluk yaklaşımını, enerji seviyesini ve kurgu kalıplarını analiz et.
 
+Özellikle referansın görsel düzenini incele: iki konuşmacının üst üste yer aldığı 9:16 dikey röportaj ise layout=stacked_interview, başka bir düzen ise source yaz. Altyazı merkezdeyse center_captions=true, konuk üstteyse guest_on_top=true, sonunda ayrı kapanış kartı varsa outro_observed=true yaz. Gözlemlemediğin özelliği ekleme. 
 Ek kullanıcı notu: {extra_notes or "Belirtilmedi"}
 
 Yanıtını YALNIZCA geçerli bir JSON nesnesi olarak ver.
@@ -113,7 +115,13 @@ Yanıtını YALNIZCA geçerli bir JSON nesnesi olarak ver.
   "silence_handling": "Sessiz/duraksama kısımlarına yaklaşım",
   "energy_and_tone": "Genel enerji ve anlatım tonu",
   "editing_rules": ["Kural 1", "Kural 2", "Kural 3"],
-  "default_command_bias": "Varsayılan kurgu yönelimi"
+  "default_command_bias": "Varsayılan kurgu yönelimi",
+  "presentation": {{
+    "layout": "source veya stacked_interview",
+    "center_captions": true,
+    "guest_on_top": true,
+    "outro_observed": false
+  }}
 }}
 """
     response = generate_with_retry(client, model_name, [*uploaded_files, prompt])
@@ -127,9 +135,19 @@ def plan_edit_segments(
     user_command: str,
     style_profile: dict | None,
     video_duration: float,
+    portrait_mode: bool = False,
+    split_ranges: list | None = None,
 ) -> dict:
     style_json = json.dumps(style_profile, ensure_ascii=False, indent=2) if style_profile else "Henüz kayıtlı stil profili yok."
 
+    portrait_rules = ("Dikey röportaj modu: konuşmanın anlam bütünlüğünü koru, ayrı konuşmacıların cümlelerini "
+                      "yarıda kesme. Mümkünse iki konuşmacının yan yana bulunduğu temiz çekimleri tercih et. "
+                      "Kullanıcı aksini istemedikçe tanıtım jeneriklerini, reklam sahnelerini ve tekrarları çıkar. "
+                      "Hız ve yakınlaştırma 1.0 olmalı; dikey kadraj ayrı motorla uygulanır. "
+                      "Yazılı stil özetindeki tempo değerleri, konuşmayı rastgele bölmek için hedef değildir. "
+                      "Ölçülen çift kamera aralıkları: " + json.dumps(split_ranges or []) +
+                      ". Bunları tercih et, ancak anlamı korumak için gereken tek kamera sahnelerini tut."
+                      if portrait_mode else "")
     prompt = f"""
 Sen bir profesyonel video kurgu asistanısın. Ham videoyu baştan sona izle ve kullanıcının komutuna
 ve (varsa) öğrenilmiş Stil Profiline göre hangi zaman aralıklarının korunacağını ve nasıl işleneceğini planla.
@@ -139,6 +157,7 @@ ve (varsa) öğrenilmiş Stil Profiline göre hangi zaman aralıklarının korun
 
 KULLANICI KOMUTU:
 {user_command}
+{portrait_rules}
 
 Kurallar:
 - Kaynak video süresi kesin olarak {video_duration:.6f} saniye (dakika değil). Her başlangıç ve bitiş bu sınır içinde olmalı.
@@ -164,10 +183,15 @@ Yanıtını YALNIZCA geçerli bir JSON nesnesi olarak ver:
   ]
 }}
 """
-    return validated_edit_plan(
+    plan = validated_edit_plan(
         lambda request: generate_with_retry(client, model_name, [uploaded_video, request]).text,
         prompt, video_duration, on_notice=st.warning,
     )
+    if portrait_mode:
+        for segment in plan["segments"]:
+            segment["speed"] = 1.0
+            segment["zoom_factor"] = 1.0
+    return plan
 
 
 
@@ -305,7 +329,22 @@ with tab2:
     command = st.text_area("Kurgu komutunuz", key="command_text", height=100,
                            placeholder="Örn. Boş kısımları kes, dikkat çekici anları tut.")
     use_style = st.checkbox("Öğrenilen stil profilini uygula", value=bool(profile), disabled=not bool(profile))
-    st.caption("Plan oluşturmak için ham video Gemini API'ye gönderilir; render FFmpeg ile yapılır. Geçersiz bir plan için en fazla bir ek plan isteği yapılabilir.")
+    presentation = profile.get("presentation", {}) if profile and use_style else {}
+    format_choice = st.selectbox("Çıktı düzeni", ["Öğrenilen düzen", "9:16 – İki konuşmacı üst üste", "Kaynak görüntü oranı"])
+    portrait_mode = (format_choice == "9:16 – İki konuşmacı üst üste" or
+                     (format_choice == "Öğrenilen düzen" and presentation.get("layout") == "stacked_interview"))
+    if format_choice == "Öğrenilen düzen" and use_style and not presentation:
+        st.info("Bu eski stil profilinde görsel düzen kayıtlı değil. Referansı yeniden analiz edin veya 9:16 düzenini elle seçin.")
+    if portrait_mode:
+        st.caption("Desteklenen yan yana TV düzeninde sağ ve sol görüntü ayrı ayrı kırpılır. Tanınmayan veya tek kamera sahneleri güvenli biçimde tam görüntü olarak yer alır.")
+        guest_top = st.checkbox("Sağdaki konuşmacı üstte", value=presentation.get("guest_on_top", True))
+        captions_enabled = st.checkbox("Ortada Türkçe konuşma altyazıları", value=presentation.get("center_captions", True),
+                                       help="Gemini bir ek yazıya dökme isteği yapar. Zamanlamalar tahminidir.")
+        if presentation.get("outro_observed"):
+            st.caption("Referansta kapanış kartı tespit edildi. Kapanış görseli henüz otomatik eklenmez.")
+    else:
+        guest_top, captions_enabled = True, False
+    st.caption("Plan için ham video Gemini API'ye gönderilir; render FFmpeg ile yapılır. Geçersiz plan için en fazla bir ek istek yapılabilir.")
 
     def render_saved():
         progress = st.progress(0.0, text="Video işleniyor...")
@@ -313,10 +352,19 @@ with tab2:
             with tempfile.TemporaryDirectory(prefix="render-") as directory:
                 source, _ = save_upload(raw_file, directory, "source")
                 output = Path(directory) / "edited.mp4"
-                info = render_video(source, output, st.session_state.saved_plan["plan"],
-                                    progress=lambda value, note: progress.progress(value, text=note))
+                saved = st.session_state.saved_plan
+                portrait = saved.get("portrait", False)
+                base_output = Path(directory) / "base.mp4" if portrait else output
+                info = render_video(source, base_output, saved["plan"],
+                                    progress=lambda value, note: progress.progress(value * (.6 if portrait else 1), text=note))
+                split_seconds = None
+                if portrait:
+                    info, split_seconds = portrait_interview(base_output, output, saved.get("captions", []),
+                        saved.get("guest_top", True), progress=lambda note: progress.progress(.7, text=note))
                 st.session_state.edit_result = {"source": raw_id, "bytes": output.read_bytes(), "duration": info.duration,
-                                                "size": f"{info.width} × {info.height}", "audio": info.has_audio}
+                                                "size": f"{info.width} × {info.height}", "audio": info.has_audio,
+                                                "split_seconds": split_seconds,
+                                                "caption_count": len(saved.get("captions", []))}
         finally:
             progress.empty()
 
@@ -324,11 +372,26 @@ with tab2:
         with tempfile.TemporaryDirectory(prefix="analysis-") as directory:
             path, mime = save_upload(raw_file, directory, "source")
             info = probe_video(path)
+            ranges = []
+            if portrait_mode and info.width > info.height:
+                ranges = scan_split_ranges(path, info.duration)
+                if not ranges:
+                    st.warning("Desteklenen çift kamera çerçevesi ham videoda tespit edilmedi.")
             client = get_client(api_key)
             try:
                 with uploaded_videos(client, [(path, mime)], st.warning) as uploaded:
-                    return plan_edit_segments(client, model_name, uploaded[0], command.strip(),
-                                              profile if use_style else None, info.duration)
+                    plan = plan_edit_segments(client, model_name, uploaded[0], command.strip(),
+                                              profile if use_style else None, info.duration, portrait_mode, ranges)
+                    captions = []
+                    if captions_enabled:
+                        try:
+                            response = generate_with_retry(client, model_name, [uploaded[0], caption_prompt(plan, info.duration)])
+                            captions = map_captions(response.text, plan, info.duration)
+                            if not captions:
+                                st.warning("Geçerli altyazı bulunamadı; kurgu altyazısız oluşturulabilir.")
+                        except Exception:
+                            st.warning("Altyazı analizi tamamlanamadı; video altyazısız oluşturulabilir.")
+                    return plan, captions
             finally:
                 close_client(client)
 
@@ -345,8 +408,9 @@ with tab2:
         else:
             try:
                 with st.spinner("1/2: Video analiz ediliyor..."):
-                    plan = create_plan()
-                st.session_state.saved_plan = {"source": raw_id, "plan": plan}
+                    plan, captions = create_plan()
+                st.session_state.saved_plan = {"source": raw_id, "plan": plan, "portrait": portrait_mode,
+                                               "guest_top": guest_top, "captions": captions}
                 st.session_state.edit_result = None
                 if automatic:
                     render_saved()
@@ -358,6 +422,8 @@ with tab2:
     if st.session_state.saved_plan:
         plan = st.session_state.saved_plan["plan"]
         st.info(plan["edit_summary"] or "Kurgu planı hazır.")
+        if st.session_state.saved_plan.get("portrait"):
+            st.caption(f"Kayıtlı plan: 9:16 · {len(st.session_state.saved_plan.get('captions', []))} altyazı")
         with st.expander("Seçilen zaman aralıkları", expanded=False):
             st.json(plan["segments"])
         st.download_button("Kurgu planını indir", json.dumps(plan, ensure_ascii=False, indent=2),
@@ -374,6 +440,10 @@ with tab2:
     if result:
         st.success(f"Video hazır · {result['duration']:.2f} sn · {result['size']} · " +
                    ("Sesli" if result["audio"] else "Sessiz kaynak"))
+        if result.get("split_seconds") is not None:
+            st.info(f"Çift ekran düzeni uygulanan süre: {result['split_seconds']:.1f} sn / {result['duration']:.1f} sn · {result.get('caption_count', 0)} altyazı")
+            if result["split_seconds"] < 1:
+                st.warning("Desteklenen yan yana TV düzeni tespit edilmedi; görüntü yanlış kırpılmadan dikey tuvale yerleştirildi.")
         st.video(result["bytes"], format="video/mp4")
         st.download_button("⬇️ Kurgulanmış videoyu indir", result["bytes"], file_name="kurgulanmis_video.mp4",
                            mime="video/mp4", use_container_width=True)
