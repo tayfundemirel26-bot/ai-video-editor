@@ -7,7 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from gemini_support import GeminiError, friendly_error, parse_json_object, retry_call, uploaded_videos, validate_profile, wait_file, validated_edit_plan
+from gemini_support import GeminiError, friendly_error, parse_json_object, retry_call, uploaded_videos, validate_profile, wait_file
+from edit_plan_support import validated_edit_plan
 from video_engine import VideoError, check_tools, probe_video, render_video, validate_plan
 
 
