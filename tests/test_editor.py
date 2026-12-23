@@ -148,6 +148,19 @@ class RenderTests(unittest.TestCase):
                                                      "-show_entries", "stream=duration", "-of", "json", str(output)], text=True))
         self.assertAlmostEqual(float(audio["streams"][0]["duration"]), 2, delta=0.15)
         self.assertAlmostEqual(info.duration, 2, delta=0.15)
+        # A valid audio stream alone is not enough: audible input must survive
+        # and only the missing tail should be silent.
+        import array
+        samples = array.array("h")
+        samples.frombytes(subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(output),
+                                                    "-map", "0:a:0", "-f", "s16le", "-"]))
+        self.assertGreater(max(abs(v) for v in samples[:24000]), 100)
+        self.assertLess(max(abs(v) for v in samples[-24000:]), 100)
+
+        late = self.root / "after_audio.mp4"
+        late_info = render_video(source, late, plan(segment(2, 4, 2, 1.2)), timeout=20)
+        self.assertTrue(late_info.has_audio)
+        self.assertAlmostEqual(late_info.duration, 1, delta=0.15)
 
     def test_silent_portrait_video(self):
         source = self.make_video(False, "240x320")

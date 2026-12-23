@@ -132,6 +132,44 @@ def probe_video(path: Path) -> VideoInfo:
         raise VideoError("Video akışı veya süresi okunamadı. Dosya formatını kontrol edin.") from exc
 
 
+def _attach_audio(source, video_only, target, segment, duration, work, index, timeout):
+    """Render finite PCM audio separately, align its sample count, then mux."""
+    speed = segment["speed"]
+    # Keep individual atempo factors below 2 (multiple versions exhibit edge
+    # cases at atempo=2). Factoring preserves pitch and the requested tempo.
+    factors = [math.sqrt(speed)] * 2 if speed >= 1.5 else [speed]
+    filters = ["asetpts=PTS-STARTPTS"] + [f"atempo={factor:.12f}" for factor in factors]
+    filters += ["aresample=48000"]
+    raw = work / f"raw_audio_{index:04d}.pcm"
+    aligned = work / f"aligned_audio_{index:04d}.pcm"
+    common = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+    _run(common + ["-filter_threads", "1", "-ss", f"{segment['start']:.6f}",
+                   "-t", f"{segment['end'] - segment['start']:.6f}", "-i", str(source),
+                   "-map", "0:a:0", "-vn", "-af", ",".join(filters),
+                   "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", "-f", "s16le", str(raw)], timeout=timeout)
+    # 16-bit interleaved stereo: four bytes per sample frame. Pad only the
+    # genuinely missing tail with zero-valued PCM; no infinite FFmpeg source.
+    remaining = round(duration * 48000) * 4
+    try:
+        if raw.stat().st_size % 4:
+            raise VideoError("Ses verisi tam örnek çerçeveleri içermiyor.")
+        with raw.open("rb") as inp, aligned.open("wb") as out:
+            while remaining:
+                chunk = inp.read(min(remaining, 262144))
+                if not chunk:
+                    chunk = bytes(min(remaining, 262144))
+                out.write(chunk)
+                remaining -= len(chunk)
+    except OSError as exc:
+        raise VideoError("Geçici ses dosyası okunamadı veya yazılamadı.") from exc
+    _run(common + ["-i", str(video_only), "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", str(aligned),
+                   "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+                   "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(target)], timeout=timeout)
+    raw.unlink(missing_ok=True)
+    aligned.unlink(missing_ok=True)
+    video_only.unlink(missing_ok=True)
+
+
 def render_video(source: Path, output: Path, plan: dict, progress=None, timeout: int = 300) -> VideoInfo:
     info = probe_video(source)
     segments = validate_plan(plan, info.duration)["segments"]
@@ -161,20 +199,15 @@ def render_video(source: Path, output: Path, plan: dict, progress=None, timeout:
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
                 "-threads", "2",
             ]
-            if info.has_audio:
-                # Unbounded apad can keep supplying silence indefinitely on some FFmpeg
-                # builds, especially after atempo=2. Bound the audio filter itself as
-                # well as the output duration; the muxer must receive end-of-stream.
-                audio_duration = f"{target_duration:.6f}"
-                cmd += ["-map", "0:a:0", "-af",
-                        f"asetpts=PTS-STARTPTS,atempo={speed},aresample=48000,"
-                        f"apad=whole_dur={audio_duration},atrim=duration={audio_duration}",
-                        "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]
-            else:
-                cmd += ["-an"]
-            cmd += ["-t", f"{target_duration:.6f}", str(target)]
+            # Render video and audio independently: FFmpeg builds differ in how
+            # combined audio/video filter graphs signal EOF while changing speed.
+            video_only = work / f"video_{index:04d}.mp4" if info.has_audio else target
+            cmd += ["-an", "-t", f"{target_duration:.6f}", str(video_only)]
             try:
                 _run(cmd, timeout=timeout)
+                if info.has_audio:
+                    video_duration = probe_video(video_only).duration
+                    _attach_audio(source, video_only, target, seg, video_duration, work, index, timeout)
                 part_info = probe_video(target)
                 if part_info.has_audio != info.has_audio:
                     raise VideoError("Ses akışı korunamadı.")
